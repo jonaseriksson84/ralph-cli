@@ -21,6 +21,7 @@ program
 
 function addCommonFlags(cmd: Command): Command {
   return cmd
+    .option("--provider <provider>", "Agent provider (claude or codex)")
     .option("--sandbox", "Run via docker sandbox")
     .option("--model <model>", "Claude model (e.g. opus, sonnet)")
     .option("--prd <path>", "PRD file path", "prd.json")

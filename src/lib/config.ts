@@ -1,7 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
+import type { Provider } from "./agent.js";
+
 export interface RalphConfig {
+  provider?: Provider;
   prd?: string;
   progress?: string;
   model?: string;

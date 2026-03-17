@@ -1,4 +1,4 @@
-import { runClaudeInteractive } from "../lib/claude.js";
+import { runAgentInteractive, type Provider } from "../lib/agent.js";
 import { loadConfig, mergeConfig } from "../lib/config.js";
 import { log } from "../lib/logger.js";
 import { buildOncePrompt } from "../lib/prompts.js";
@@ -7,10 +7,12 @@ import {
   ensureReadableFile,
   exitWithValidationError,
   parseMaxBudget,
+  validateProvider,
   validatePermissionMode,
 } from "../lib/validate.js";
 
 export interface OnceOptions {
+  provider?: Provider;
   sandbox?: boolean;
   model?: string;
   prd?: string;
@@ -24,6 +26,7 @@ export async function onceCommand(flags: OnceOptions): Promise<void> {
     const config = await loadConfig();
     const merged = mergeConfig(config, flags as Record<string, unknown>);
 
+    const provider = validateProvider(merged.provider as string | undefined);
     const prdPath = (merged.prd as string) ?? "prd.json";
     const progressPath = (merged.progress as string) ?? "progress.txt";
     const permissionMode =
@@ -35,13 +38,22 @@ export async function onceCommand(flags: OnceOptions): Promise<void> {
 
     await ensureReadableFile(prdPath, "PRD file");
     await ensureReadableFile(progressPath, "Progress file");
-    runPreflight({ sandbox });
+    runPreflight({ provider, sandbox });
 
-    log.banner("Ralph — single task mode");
+    if (provider === "codex" && permissionMode !== "acceptEdits") {
+      log.warn("Codex provider ignores --permission-mode in this version of Ralph.");
+    }
+
+    if (provider === "codex" && maxBudget !== undefined) {
+      log.warn("Codex provider ignores --max-budget in this version of Ralph.");
+    }
+
+    log.banner(`Ralph — single task mode (${provider})`);
 
     const prompt = buildOncePrompt(prdPath, progressPath);
-    const child = runClaudeInteractive({
+    const child = runAgentInteractive({
       prompt,
+      provider,
       sandbox,
       model,
       permissionMode,

@@ -136,3 +136,12 @@ test("run rejects invalid max budget before invoking Claude", async () => {
   assert.equal(result.status, 1);
   assert.match(result.stderr, /positive number/i);
 });
+
+test("run help includes provider flag", async () => {
+  const cwd = await makeTempDir();
+  const result = runCli(["run", "--help"], cwd);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /--provider <provider>/);
+  assert.match(result.stdout, /claude or codex/i);
+});
