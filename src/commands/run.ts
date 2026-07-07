@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { runClaude } from "../lib/claude.js";
+import { runAgent, type Provider } from "../lib/agent.js";
 import { loadConfig, mergeConfig } from "../lib/config.js";
 import { getHeadCommit } from "../lib/git.js";
 import { log } from "../lib/logger.js";
@@ -19,10 +19,12 @@ import {
   loadPrd,
   parseIterations,
   parseMaxBudget,
+  validateProvider,
   validatePermissionMode,
 } from "../lib/validate.js";
 
 export interface RunOptions {
+  provider?: Provider;
   sandbox?: boolean;
   model?: string;
   prd?: string;
@@ -31,7 +33,7 @@ export interface RunOptions {
   maxBudget?: number;
 }
 
-function waitForExit(child: ReturnType<typeof runClaude>): Promise<number> {
+function waitForExit(child: ReturnType<typeof runAgent>["child"]): Promise<number> {
   return new Promise((resolve) => {
     child.on("close", (code) => resolve(code ?? 1));
     child.on("error", () => resolve(1));
@@ -60,6 +62,7 @@ export async function runCommand(
     const merged = mergeConfig(config, flags as Record<string, unknown>);
 
     const parsedIterations = parseIterations(iterations);
+    const provider = validateProvider(merged.provider as string | undefined);
     const prdPath = (merged.prd as string) ?? "prd.json";
     const progressPath = (merged.progress as string) ?? "progress.txt";
     const permissionMode =
@@ -71,7 +74,7 @@ export async function runCommand(
 
     await ensureReadableFile(prdPath, "PRD file");
     await ensureReadableFile(progressPath, "Progress file");
-    runPreflight({ sandbox });
+    runPreflight({ provider, sandbox });
 
     const initialPrd = await loadPrd(prdPath);
     if (allComplete(initialPrd)) {
@@ -88,17 +91,19 @@ export async function runCommand(
       const beforeHead = getHeadCommit();
 
       const prompt = buildRunPrompt(prdPath, progressPath);
-      const child = runClaude({
+      const handle = runAgent({
         prompt,
+        provider,
         sandbox,
         model,
         permissionMode,
         maxBudget,
       });
+      const child = handle.child;
 
       let resultText = "";
 
-      if (child.stdout) {
+      if (handle.outputMode === "stream-json" && child.stdout) {
         const rl = createInterface({ input: child.stdout });
 
         for await (const line of rl) {
@@ -122,6 +127,14 @@ export async function runCommand(
         throw new Error(`Claude exited with code ${exitCode}`);
       }
 
+      if (handle.lastMessagePath) {
+        try {
+          resultText = await readFile(handle.lastMessagePath, "utf-8");
+        } catch {
+          resultText = "";
+        }
+      }
+
       const afterPrd = await loadPrd(prdPath);
       const afterCompleted = countCompleted(afterPrd);
       const afterProgress = await readProgress(progressPath);
@@ -137,7 +150,7 @@ export async function runCommand(
       const completeSignal = isComplete(resultText);
 
       log.dim(
-        `Iteration ${i}: completed ${beforeCompleted}/${beforePrd.requirements.length} -> ${afterCompleted}/${afterPrd.requirements.length}, progress ${
+        `Iteration ${i} (${provider}): completed ${beforeCompleted}/${beforePrd.requirements.length} -> ${afterCompleted}/${afterPrd.requirements.length}, progress ${
           progressChanged ? "updated" : "unchanged"
         }, commit ${commitChanged ? "created" : "unchanged"}`
       );

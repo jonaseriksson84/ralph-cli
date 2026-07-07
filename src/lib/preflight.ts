@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import type { Provider } from "./agent.js";
 import { log } from "./logger.js";
 
 function checkBinary(command: string, args: string[], label: string): void {
@@ -13,11 +14,19 @@ function checkBinary(command: string, args: string[], label: string): void {
   }
 }
 
-export function runPreflight(opts: { sandbox?: boolean }): void {
-  checkBinary("claude", ["--version"], "Claude Code CLI");
+export function runPreflight(opts: {
+  provider: Provider;
+  sandbox?: boolean;
+}): void {
+  if (opts.provider === "codex") {
+    checkBinary("codex", ["--version"], "Codex CLI");
+  } else {
+    checkBinary("claude", ["--version"], "Claude Code CLI");
+  }
+
   checkBinary("git", ["--version"], "git");
 
-  if (opts.sandbox) {
+  if (opts.provider === "claude" && opts.sandbox) {
     checkBinary("docker", ["--version"], "Docker");
   }
 

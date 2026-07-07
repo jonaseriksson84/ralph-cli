@@ -1,5 +1,6 @@
 import { access, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import type { Provider } from "./agent.js";
 import { log } from "./logger.js";
 import type { Prd, PrdRequirement } from "./prd.js";
 
@@ -119,6 +120,12 @@ export function parseMaxBudget(value: number | undefined): number | undefined {
     fail(`max budget must be a positive number, received ${value}`);
   }
   return value;
+}
+
+export function validateProvider(value: string | undefined): Provider {
+  if (value === undefined || value === "claude") return "claude";
+  if (value === "codex") return "codex";
+  fail(`provider must be "claude" or "codex", received ${value}`);
 }
 
 export function validatePermissionMode(value: string | undefined): string | undefined {

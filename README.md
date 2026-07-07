@@ -1,6 +1,6 @@
 # ralph-cli
 
-Automated [Claude Code](https://docs.anthropic.com/en/docs/claude-code) workflow runner. Define tasks in a PRD, then let Claude work through them hands-free — one task per iteration, with git commits along the way.
+Automated coding-agent workflow runner for [Claude Code](https://docs.anthropic.com/en/docs/claude-code) and Codex CLI. Define tasks in a PRD, then let the agent work through them hands-free, one task per iteration, with git commits along the way.
 
 ## Install
 
@@ -47,7 +47,7 @@ ralph run 5      # 5 iterations
 
 ### `ralph once`
 
-Runs Claude interactively for a single task with `stdio: inherit`. You can watch and intervene. Uses `acceptEdits` permission mode by default.
+Runs the selected provider interactively for a single task with `stdio: inherit`. You can watch and intervene. Claude uses `acceptEdits` permission mode by default.
 
 ### `ralph status`
 
@@ -68,12 +68,13 @@ Available on `run` and `once`:
 
 | Flag | Description | Default |
 |------|-------------|---------|
+| `--provider <provider>` | Agent provider: `claude` or `codex` | `claude` |
 | `--sandbox` | Run via `docker sandbox run claude` | off |
-| `--model <model>` | Claude model (e.g. `opus`, `sonnet`) | — |
+| `--model <model>` | Model name for the selected provider | — |
 | `--prd <path>` | PRD file path | `prd.json` |
 | `--progress <path>` | Progress file path | `progress.txt` |
-| `--permission-mode <mode>` | Permission mode | `bypassPermissions` (run) / `acceptEdits` (once) |
-| `--max-budget <usd>` | Max budget per iteration | — |
+| `--permission-mode <mode>` | Claude permission mode | `bypassPermissions` (run) / `acceptEdits` (once) |
+| `--max-budget <usd>` | Claude max budget per iteration | — |
 
 ## Project Config
 
@@ -81,11 +82,14 @@ Create `ralph.config.json` in your project root to set defaults (CLI flags overr
 
 ```json
 {
+  "provider": "codex",
   "model": "sonnet",
   "sandbox": true,
   "maxBudget": 3
 }
 ```
+
+With `provider: "codex"`, `run` uses `codex exec` and `once` uses interactive `codex`.
 
 ## PRD Format
 
@@ -109,10 +113,11 @@ The PRD is a JSON file with this structure:
 }
 ```
 
-Set `passes: true` when a task is complete. Claude does this automatically during `run`/`once`.
+Set `passes: true` when a task is complete. Ralph expects the selected agent to do this automatically during `run`/`once`.
 
 ## Requirements
 
 - Node.js >= 18
-- [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) installed
-- Docker (only if using `--sandbox`)
+- [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) installed for `--provider claude`
+- Codex CLI installed for `--provider codex`
+- Docker (only if using `--provider claude --sandbox`)
