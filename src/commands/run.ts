@@ -1,14 +1,26 @@
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { runClaude } from "../lib/claude.js";
 import { loadConfig, mergeConfig } from "../lib/config.js";
+import { getHeadCommit } from "../lib/git.js";
 import { log } from "../lib/logger.js";
 import { buildRunPrompt } from "../lib/prompts.js";
+import { runPreflight } from "../lib/preflight.js";
 import {
   parseStreamLine,
   extractAssistantText,
   extractResult,
   isComplete,
 } from "../lib/stream-parser.js";
+import {
+  ensureReadableFile,
+  exitWithValidationError,
+  loadPrd,
+  parseIterations,
+  parseMaxBudget,
+  validatePermissionMode,
+} from "../lib/validate.js";
 
 export interface RunOptions {
   sandbox?: boolean;
@@ -26,65 +38,124 @@ function waitForExit(child: ReturnType<typeof runClaude>): Promise<number> {
   });
 }
 
+async function readProgress(progressPath: string): Promise<string> {
+  const absolutePath = resolve(process.cwd(), progressPath);
+  return readFile(absolutePath, "utf-8");
+}
+
+function countCompleted(prd: Awaited<ReturnType<typeof loadPrd>>): number {
+  return prd.requirements.filter((requirement) => requirement.passes).length;
+}
+
+function allComplete(prd: Awaited<ReturnType<typeof loadPrd>>): boolean {
+  return prd.requirements.length > 0 && countCompleted(prd) === prd.requirements.length;
+}
+
 export async function runCommand(
   iterations: number,
   flags: RunOptions
 ): Promise<void> {
-  const config = await loadConfig();
-  const merged = mergeConfig(config, flags as Record<string, unknown>);
+  try {
+    const config = await loadConfig();
+    const merged = mergeConfig(config, flags as Record<string, unknown>);
 
-  const prdPath = (merged.prd as string) ?? "prd.json";
-  const progressPath = (merged.progress as string) ?? "progress.txt";
-  const permissionMode =
-    (merged.permissionMode as string) ?? "bypassPermissions";
-  const sandbox = (merged.sandbox as boolean) ?? false;
-  const model = merged.model as string | undefined;
-  const maxBudget = merged.maxBudget as number | undefined;
+    const parsedIterations = parseIterations(iterations);
+    const prdPath = (merged.prd as string) ?? "prd.json";
+    const progressPath = (merged.progress as string) ?? "progress.txt";
+    const permissionMode =
+      validatePermissionMode((merged.permissionMode as string) ?? "bypassPermissions") ??
+      "bypassPermissions";
+    const sandbox = (merged.sandbox as boolean) ?? false;
+    const model = merged.model as string | undefined;
+    const maxBudget = parseMaxBudget(merged.maxBudget as number | undefined);
 
-  for (let i = 1; i <= iterations; i++) {
-    log.banner(`Ralph iteration ${i}/${iterations}`);
+    await ensureReadableFile(prdPath, "PRD file");
+    await ensureReadableFile(progressPath, "Progress file");
+    runPreflight({ sandbox });
 
-    const prompt = buildRunPrompt(prdPath, progressPath);
-    const child = runClaude({
-      prompt,
-      sandbox,
-      model,
-      permissionMode,
-      maxBudget,
-    });
+    const initialPrd = await loadPrd(prdPath);
+    if (allComplete(initialPrd)) {
+      log.success("PRD is already complete.");
+      return;
+    }
 
-    let resultText = "";
+    for (let i = 1; i <= parsedIterations; i++) {
+      log.banner(`Ralph iteration ${i}/${parsedIterations}`);
 
-    if (child.stdout) {
-      const rl = createInterface({ input: child.stdout });
+      const beforePrd = await loadPrd(prdPath);
+      const beforeCompleted = countCompleted(beforePrd);
+      const beforeProgress = await readProgress(progressPath);
+      const beforeHead = getHeadCommit();
 
-      for await (const line of rl) {
-        const event = parseStreamLine(line);
-        if (!event) continue;
+      const prompt = buildRunPrompt(prdPath, progressPath);
+      const child = runClaude({
+        prompt,
+        sandbox,
+        model,
+        permissionMode,
+        maxBudget,
+      });
 
-        const text = extractAssistantText(event);
-        if (text) {
-          process.stdout.write(text);
+      let resultText = "";
+
+      if (child.stdout) {
+        const rl = createInterface({ input: child.stdout });
+
+        for await (const line of rl) {
+          const event = parseStreamLine(line);
+          if (!event) continue;
+
+          const text = extractAssistantText(event);
+          if (text) {
+            process.stdout.write(text);
+          }
+
+          const result = extractResult(event);
+          if (result) {
+            resultText = result;
+          }
         }
+      }
 
-        const result = extractResult(event);
-        if (result) {
-          resultText = result;
-        }
+      const exitCode = await waitForExit(child);
+      if (exitCode !== 0) {
+        throw new Error(`Claude exited with code ${exitCode}`);
+      }
+
+      const afterPrd = await loadPrd(prdPath);
+      const afterCompleted = countCompleted(afterPrd);
+      const afterProgress = await readProgress(progressPath);
+      const afterHead = getHeadCommit();
+
+      if (afterCompleted < beforeCompleted) {
+        throw new Error("PRD completion count regressed after Claude run");
+      }
+
+      const progressChanged = afterProgress !== beforeProgress;
+      const commitChanged = beforeHead !== afterHead;
+      const prdChanged = afterCompleted !== beforeCompleted;
+      const completeSignal = isComplete(resultText);
+
+      log.dim(
+        `Iteration ${i}: completed ${beforeCompleted}/${beforePrd.requirements.length} -> ${afterCompleted}/${afterPrd.requirements.length}, progress ${
+          progressChanged ? "updated" : "unchanged"
+        }, commit ${commitChanged ? "created" : "unchanged"}`
+      );
+
+      if (allComplete(afterPrd) || completeSignal) {
+        log.success(`PRD complete after ${i} iteration(s).`);
+        return;
+      }
+
+      if (!progressChanged && !commitChanged && !prdChanged) {
+        throw new Error(
+          "Claude run made no observable progress: PRD, progress log, and git HEAD are unchanged"
+        );
       }
     }
 
-    const exitCode = await waitForExit(child);
-
-    if (exitCode !== 0) {
-      log.error(`Claude exited with code ${exitCode}`);
-    }
-
-    if (isComplete(resultText)) {
-      log.success(`PRD complete after ${i} iteration(s).`);
-      return;
-    }
+    log.info(`Finished ${parsedIterations} iteration(s).`);
+  } catch (error) {
+    exitWithValidationError(error);
   }
-
-  log.info(`Finished ${iterations} iteration(s).`);
 }
